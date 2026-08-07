@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Screenshot Studio",
+  "version": "1.0.0",
+  "description": "Capture the visible area, the full page, a selected region, or a single element — then preview, copy, or download it.",
+  "permissions": ["activeTab", "scripting", "storage", "downloads"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Screenshot Studio",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "capture-viewport": {
+      "suggested_key": { "default": "Alt+Shift+V" },
+      "description": "Capture visible area"
+    },
+    "capture-fullpage": {
+      "suggested_key": { "default": "Alt+Shift+F" },
+      "description": "Capture full page"
+    },
+    "capture-area": {
+      "suggested_key": { "default": "Alt+Shift+A" },
+      "description": "Capture selected area"
+    }
+  }
+}

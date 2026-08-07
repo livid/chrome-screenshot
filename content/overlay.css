@@ -1,0 +1,13 @@
+/* Page-level tweaks while a selection is running. The overlay itself lives in a
+   shadow root so page styles cannot reach it. */
+html.ss-selecting,
+html.ss-selecting * {
+  cursor: crosshair !important;
+  user-select: none !important;
+}
+
+html.ss-picking,
+html.ss-picking * {
+  cursor: pointer !important;
+  user-select: none !important;
+}

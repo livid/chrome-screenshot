@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="viewer.css">
+  <title>Screenshot</title>
+</head>
+<body>
+  <header>
+    <div class="meta">
+      <strong id="title">Screenshot</strong>
+      <span id="info" class="dim"></span>
+    </div>
+    <div class="actions">
+      <button id="zoom" class="ghost" title="Toggle zoom">Fit</button>
+      <button id="copy" class="ghost">Copy</button>
+      <button id="open" class="ghost">Open raw</button>
+      <button id="delete" class="ghost danger">Delete</button>
+      <button id="download" class="primary">Download</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="stage">
+      <img id="shot" alt="Captured screenshot">
+    </div>
+    <p id="message"></p>
+  </main>
+
+  <div id="toast" role="status"></div>
+
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>
