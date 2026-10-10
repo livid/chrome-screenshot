@@ -40,6 +40,13 @@
       <span class="label">Element</span>
       <span class="kbd">pick</span>
     </button>
+    <button class="mode" data-mode="record" id="record">
+      <span class="glyph" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle class="dot" cx="12" cy="12" r="3.5"/></svg>
+      </span>
+      <span class="label">Record video</span>
+      <span class="kbd">⌥⇧R</span>
+    </button>
   </div>
 
   <section id="settings" hidden>
@@ -81,6 +88,24 @@
     <label class="check">
       <input type="checkbox" id="hideSticky">
       <span>Hide sticky headers while scrolling a full page</span>
+    </label>
+    <div class="row">
+      <label for="videoFormat">Video format</label>
+      <select id="videoFormat">
+        <option value="mp4">MP4 (H.264)</option>
+        <option value="webm">WebM (VP9)</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="fps">Frame rate</label>
+      <select id="fps">
+        <option value="60">60 fps</option>
+        <option value="30">30 fps</option>
+      </select>
+    </div>
+    <label class="check">
+      <input type="checkbox" id="audio">
+      <span>Record tab audio</span>
     </label>
     <button id="shortcuts" class="link">Edit keyboard shortcuts…</button>
   </section>

@@ -1,5 +1,6 @@
 import { putShot, getShot, listShots, deleteShot } from './lib/store.js';
 import { dataUrlToBitmap, stitchTiles, cropBitmap, fitScale } from './lib/imaging.js';
+import { filenameFor } from './lib/filename.js';
 
 export const DEFAULTS = {
   format: 'png',       // png | jpeg | webp
@@ -8,7 +9,10 @@ export const DEFAULTS = {
   hideSticky: true,    // hide fixed/sticky chrome while scrolling a full page
   settle: 250,         // ms to wait after each scroll before capturing
   delay: 0,            // seconds to wait before starting a capture
-  after: 'preview'     // preview | download
+  after: 'preview',    // preview | download
+  videoFormat: 'mp4',  // mp4 (H.264) | webm (VP9)
+  fps: 60,             // frame-rate cap for recordings
+  audio: false         // record tab audio alongside the video
 };
 
 // Roughly 150 screens; anything beyond that is an infinite-scroll page whose
@@ -38,6 +42,18 @@ function pageMetrics() {
     dpr: window.devicePixelRatio || 1,
     scrollX: window.scrollX,
     scrollY: window.scrollY,
+    title: document.title,
+    url: location.href
+  };
+}
+
+// What tab capture photographs: the whole view including scrollbars, so use
+// the inner size rather than the document's client box.
+function pageViewMetrics() {
+  return {
+    w: window.innerWidth,
+    h: window.innerHeight,
+    dpr: window.devicePixelRatio || 1,
     title: document.title,
     url: location.href
   };
@@ -296,12 +312,21 @@ async function resolveTab(tabId) {
   return assertCapturable(tab);
 }
 
-function filenameFor(meta) {
-  const stamp = new Date(meta.createdAt).toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  const slug = (meta.title || 'screenshot')
-    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'screenshot';
-  const ext = meta.format === 'jpeg' ? 'jpg' : meta.format;
-  return `${slug}-${meta.mode}-${stamp}.${ext}`;
+// Open the preview tab next to the tab it came from; fall back to any window
+// when that one is gone (a recorded tab may have been closed meanwhile).
+async function openViewer(id, where, settings) {
+  const url = chrome.runtime.getURL(
+    `viewer/viewer.html?id=${id}${settings.after === 'download' ? '&auto=download' : ''}`
+  );
+  const active = settings.after !== 'download';
+  if (where && where.windowId != null) {
+    // `index` is per-window; pin it to the captured tab's window
+    const created = await chrome.tabs
+      .create({ url, active, windowId: where.windowId, index: where.index + 1 })
+      .catch(() => null);
+    if (created) return;
+  }
+  await chrome.tabs.create({ url, active });
 }
 
 async function finish({ image, metrics }, mode, tab, settings) {
@@ -318,16 +343,7 @@ async function finish({ image, metrics }, mode, tab, settings) {
   };
   meta.filename = filenameFor(meta);
   await putShot({ ...meta, blob: image.blob, size: image.blob.size });
-
-  const url = chrome.runtime.getURL(
-    `viewer/viewer.html?id=${meta.id}${settings.after === 'download' ? '&auto=download' : ''}`
-  );
-  await chrome.tabs.create({
-    url,
-    windowId: tab.windowId,   // `index` is per-window; pin it to the captured tab's window
-    index: tab.index + 1,
-    active: settings.after !== 'download'
-  });
+  await openViewer(meta.id, tab, settings);
   return { ok: true, id: meta.id, width: meta.width, height: meta.height, size: image.blob.size };
 }
 
@@ -361,16 +377,152 @@ async function completeSelection(msg, tab) {
   return finish(shot, msg.mode, tab, settings);
 }
 
+/* ------------------------------------------------------------------ *
+ * Video recording
+ *
+ * captureVisibleTab is capped at two shots a second, so video goes through
+ * chrome.tabCapture instead: the worker obtains a stream id for the tab and an
+ * offscreen document (offscreen/recorder.js) turns it into a MediaStream and
+ * runs MediaRecorder. The worker may be shut down while a recording runs, so
+ * the only state it keeps lives in chrome.storage.session.
+ * ------------------------------------------------------------------ */
+
+const OFFSCREEN_URL = 'offscreen/recorder.html';
+
+async function getRecording() {
+  const { recording } = await chrome.storage.session.get('recording');
+  return recording || null;
+}
+
+async function setRecording(recording) {
+  if (recording) await chrome.storage.session.set({ recording });
+  else await chrome.storage.session.remove('recording');
+  await refreshBadge();
+}
+
+// Everything the page paints ends up in the recording, so the only feedback
+// while recording is the toolbar button itself: a REC badge and a hover title.
+async function refreshBadge() {
+  const recording = await getRecording();
+  await chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
+  await chrome.action.setBadgeText({ text: recording ? 'REC' : '' });
+  let title = 'Screenshot Studio';
+  if (recording) {
+    const cmd = (await chrome.commands.getAll()).find((c) => c.name === 'record-viewport');
+    title = `Recording… click to stop${cmd && cmd.shortcut ? ` (${cmd.shortcut})` : ''}`;
+  }
+  await chrome.action.setTitle({ title });
+}
+
+async function ensureOffscreen() {
+  const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (open.length) return;
+  await chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: ['USER_MEDIA'],
+    justification: 'Record the tab as video with MediaRecorder'
+  });
+}
+
+async function closeOffscreen() {
+  await chrome.offscreen.closeDocument().catch(() => {});
+}
+
+// The offscreen document's listener may not be registered the instant
+// createDocument resolves, so retry while nobody answers.
+async function sendToOffscreen(msg, retries = 5) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await chrome.runtime.sendMessage({ target: 'offscreen', ...msg });
+      if (res !== undefined) return res;
+    } catch (err) {
+      if (attempt >= retries) throw err;
+    }
+    if (attempt >= retries) throw new Error('The recorder did not respond.');
+    await sleep(100 * (attempt + 1));
+  }
+}
+
+async function startRecording(tab, settings) {
+  const view = await inject(tab.id, pageViewMetrics);
+  const scale = settings.scale === 'css' ? 1 : view.dpr;
+  // H.264 encoders want even dimensions.
+  const width = Math.max(2, Math.floor((view.w * scale) / 2) * 2);
+  const height = Math.max(2, Math.floor((view.h * scale) / 2) * 2);
+
+  await ensureOffscreen();
+  let res;
+  try {
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    res = await sendToOffscreen({
+      type: 'rec-start',
+      streamId,
+      id: crypto.randomUUID(),
+      width,
+      height,
+      fps: settings.fps,
+      format: settings.videoFormat,
+      audio: settings.audio,
+      meta: { dpr: view.dpr, title: view.title || tab.title || '', url: view.url || tab.url || '' }
+    });
+  } catch (err) {
+    await closeOffscreen();
+    throw err;
+  }
+  if (!res.ok) {
+    await closeOffscreen();
+    throw new Error(res.error || 'Recording could not start.');
+  }
+  // No in-page toast here on purpose: it would be the first thing in the video.
+  await setRecording({ tabId: tab.id, windowId: tab.windowId, index: tab.index, startedAt: Date.now() });
+  return { ok: true, recording: true };
+}
+
+async function stopRecording() {
+  const recording = await getRecording();
+  let result;
+  try {
+    result = await sendToOffscreen({ type: 'rec-stop' }, 1);
+  } catch (err) {
+    await setRecording(null);
+    await closeOffscreen();
+    throw new Error('The recorder is no longer running — nothing was saved.');
+  }
+  return recordingFinished(result, recording);
+}
+
+async function recordingFinished(result, recording) {
+  await setRecording(null);
+  await closeOffscreen();
+  if (!result || !result.ok) throw new Error((result && result.error) || 'Recording failed.');
+  const settings = await getSettings();
+  await openViewer(result.meta.id, recording, settings);
+  const { id, width, height, size, duration } = result.meta;
+  return { ok: true, id, width, height, size, duration };
+}
+
+// One entry point for the popup button and the keyboard shortcut: a second
+// invocation stops whatever is recording, whichever tab is in front now.
+async function toggleRecording(tabId) {
+  if (await getRecording()) return stopRecording();
+  const settings = await getSettings();
+  const tab = await resolveTab(tabId);
+  if (settings.delay > 0) await sleep(settings.delay * 1000);
+  return startRecording(tab, settings);
+}
+
 async function reportError(tabId, err) {
   const message = err && err.message ? err.message : String(err);
   await chrome.action.setBadgeText({ text: '!' });
   await chrome.action.setBadgeBackgroundColor({ color: '#c0392b' });
-  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 4000);
-  if (tabId != null) await inject(tabId, pageToast, [`Screenshot failed: ${message}`, true]).catch(() => {});
+  setTimeout(() => refreshBadge().catch(() => {}), 4000);
+  if (tabId != null) await inject(tabId, pageToast, [`Capture failed: ${message}`, true]).catch(() => {});
   return message;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Messages for the offscreen recorder are answered there, not here.
+  if (!msg || msg.target === 'offscreen') return false;
   (async () => {
     switch (msg.type) {
       case 'capture':
@@ -381,6 +533,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case 'ss-cancel':
         return { ok: true, cancelled: true };
+      case 'record':
+        return toggleRecording(msg.tabId);
+      case 'get-recording':
+        return { ok: true, recording: await getRecording() };
+      case 'rec-finished': {
+        // Sent by the offscreen document when the stream ended on its own.
+        // An explicit stop has already cleared the state and opened the viewer.
+        const recording = await getRecording();
+        if (!recording) return { ok: true };
+        return recordingFinished(msg.result, recording);
+      }
       case 'get-shot': {
         const shot = await getShot(msg.id);
         if (!shot) throw new Error('That capture is no longer available.');
@@ -415,15 +578,23 @@ chrome.commands.onCommand.addListener(async (command, commandTab) => {
   const map = {
     'capture-viewport': 'viewport',
     'capture-fullpage': 'fullpage',
-    'capture-area': 'area'
+    'capture-area': 'area',
+    'record-viewport': 'record'
   };
   const mode = map[command];
   if (!mode) return;
   let tab = commandTab;
   try {
+    if (mode === 'record') {
+      await toggleRecording(commandTab ? commandTab.id : undefined);
+      return;
+    }
     tab = commandTab || (await resolveTab());
     await runCapture(mode, tab);
   } catch (err) {
     await reportError(tab ? tab.id : undefined, err);
   }
 });
+
+// The badge outlives the worker; make sure it matches the stored state.
+refreshBadge().catch(() => {});

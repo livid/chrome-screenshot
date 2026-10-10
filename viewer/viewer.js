@@ -25,8 +25,25 @@ const MODE_LABEL = {
   viewport: 'Visible area',
   fullpage: 'Full page',
   area: 'Selected area',
-  element: 'Element'
+  element: 'Element',
+  video: 'Recording'
 };
+
+function formatClock(seconds) {
+  const s = Math.max(0, Math.round(seconds || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// MediaRecorder output carries no duration header, so the controls show ∞
+// until the browser has scanned the file. Seeking far past the end forces
+// that scan; then rewind to the start.
+function fixDuration(video) {
+  video.addEventListener('loadedmetadata', () => {
+    if (Number.isFinite(video.duration)) return;
+    video.addEventListener('timeupdate', () => { video.currentTime = 0; }, { once: true });
+    video.currentTime = 1e101;
+  }, { once: true });
+}
 
 async function download() {
   try {
@@ -38,6 +55,10 @@ async function download() {
 }
 
 async function copyImage() {
+  if (shot.mode === 'video') {
+    toast('The clipboard only takes images — use Download for video.');
+    return;
+  }
   try {
     // Chrome's clipboard only accepts PNG, so re-encode other formats.
     let blob = shot.blob;
@@ -68,17 +89,30 @@ async function load() {
   }
 
   objectUrl = URL.createObjectURL(shot.blob);
-  const img = $('#shot');
-  img.src = objectUrl;
+  const isVideo = shot.mode === 'video';
+  if (isVideo) {
+    const video = $('#clip');
+    fixDuration(video);
+    video.src = objectUrl;
+    video.hidden = false;
+    $('#shot').hidden = true;
+    // Neither the clipboard nor the zoom toggle apply to a video.
+    $('#copy').hidden = true;
+    $('#zoom').hidden = true;
+  } else {
+    $('#shot').src = objectUrl;
+  }
   document.title = shot.filename;
   $('#title').textContent = shot.title || shot.url || 'Screenshot';
   $('#info').textContent = [
     MODE_LABEL[shot.mode] || shot.mode,
     `${shot.width} × ${shot.height} px`,
     shot.format.toUpperCase(),
+    isVideo && `${shot.fps} fps`,
+    isVideo && formatClock(shot.duration),
     formatBytes(shot.size),
     new Date(shot.createdAt).toLocaleString()
-  ].join(' · ');
+  ].filter(Boolean).join(' · ');
 
   if (params.get('auto') === 'download') download();
 }

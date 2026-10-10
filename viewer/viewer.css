@@ -22,6 +22,9 @@
 }
 
 * { box-sizing: border-box; }
+/* The rules below set display on #shot and #clip, which would otherwise beat
+   the browser's own [hidden] { display: none } and show both at once. */
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -86,6 +89,7 @@ main { flex: 1; padding: 20px; display: flex; flex-direction: column; align-item
 
 #shot { display: block; max-width: 100%; height: auto; }
 #shot.actual { max-width: none; }
+#clip { display: block; max-width: 100%; max-height: calc(100vh - 120px); height: auto; background: #000; }
 
 #message { color: var(--muted); }
 

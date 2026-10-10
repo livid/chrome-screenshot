@@ -91,6 +91,13 @@ h2 {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.glyph .dot { fill: var(--accent); stroke: none; }
+
+.mode.recording { border-color: #d93025; }
+.mode.recording .glyph svg { stroke: #d93025; }
+.mode.recording .glyph .dot { fill: #d93025; animation: rec-pulse .9s ease-in-out infinite alternate; }
+.mode.recording .kbd { color: #d93025; font-variant-numeric: tabular-nums; }
+@keyframes rec-pulse { from { opacity: 1; } to { opacity: .3; } }
 
 section {
   margin-top: 12px;
