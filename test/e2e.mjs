@@ -13,15 +13,29 @@
 // the extension, which is what grants tabCapture access to the tab. Host
 // permissions do not substitute for that, so the manifest is used as shipped.
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdirSync, cpSync, rmSync, createWriteStream } from 'node:fs';
+import { writeFileSync, mkdirSync, cpSync, rmSync, createWriteStream, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+function detectChrome() {
+  if (process.env.CHROME) return process.env.CHROME;
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+        path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+        path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe')
+      ]
+    : process.platform === 'darwin'
+      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+      : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  return candidates.find((p) => p && existsSync(p)) || candidates[0];
+}
+
 const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRATCH = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'screenshot-studio-e2e'));
-const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = detectChrome();
 const EXT = path.join(SCRATCH, 'ext');
 const PROFILE = path.join(SCRATCH, 'profile');
 const OUT = path.join(SCRATCH, 'out');
@@ -30,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 rmSync(EXT, { recursive: true, force: true });
 rmSync(PROFILE, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
-cpSync(PROJECT, EXT, { recursive: true, filter: (src) => !/\/(\.git|test|node_modules)(\/|$)/.test(src) });
+cpSync(PROJECT, EXT, { recursive: true, filter: (src) => !/[/\\](\.git|test|node_modules)([/\\]|$)/.test(src) });
 
 const ANIM = `<!doctype html><title>Anim test</title>
 <style>body{margin:0;background:#fff;font-family:monospace} #box{position:absolute;top:40px;width:120px;height:120px;background:#2563eb}
@@ -92,7 +106,11 @@ async function attachPage(url) {
 // Press Alt+Shift+R on the given page: the extension's "record-viewport"
 // command. A command invocation is what grants tabCapture access to the tab.
 async function pressShortcut(pageSessionId, key = 'R') {
-  const keys = { R: { code: 'KeyR', windowsVirtualKeyCode: 82, nativeVirtualKeyCode: 15 }, V: { code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 9 } };
+  const isMac = process.platform === 'darwin';
+  const keys = {
+    R: { code: 'KeyR', windowsVirtualKeyCode: 82, nativeVirtualKeyCode: isMac ? 15 : 82 },
+    V: { code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: isMac ? 9 : 86 }
+  };
   const base = { modifiers: 9, key, ...keys[key] };
   await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...base }, pageSessionId);
   await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...base }, pageSessionId);
@@ -105,6 +123,7 @@ async function attachExisting(urlPrefix) {
     t = targetInfos.find((x) => x.type === 'page' && x.url.startsWith(urlPrefix));
     if (!t) await sleep(100);
   }
+  if (!t) throw new Error(`Timed out waiting for target matching ${urlPrefix}`);
   const { sessionId } = await cdp('Target.attachToTarget', { targetId: t.targetId, flatten: true });
   await cdp('Runtime.enable', {}, sessionId);
   return { targetId: t.targetId, sessionId };
@@ -177,7 +196,7 @@ try {
   const dumpShot = async (id) => {
     const d = await ev(`(async () => {
       const { getShot } = await import('/lib/store.js');
-      const s = await getShot('${id}');
+      const s = await getShot(${JSON.stringify(id)});
       const b64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(s.blob); });
       const { blob, ...meta } = s;
       return { b64, meta };

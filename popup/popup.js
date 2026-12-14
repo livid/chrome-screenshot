@@ -24,8 +24,17 @@ function formatClock(seconds) {
 /* ---------------- settings ---------------- */
 
 const controls = ['format', 'quality', 'scale', 'delay', 'after', 'hideSticky', 'videoFormat', 'fps', 'audio'];
+const COMMAND_MODES = {
+  'capture-viewport': 'viewport',
+  'capture-fullpage': 'fullpage',
+  'capture-area': 'area',
+  'record-viewport': 'record'
+};
+const shortcuts = { viewport: '', fullpage: '', area: '', record: '' };
+let settingsLoaded = false;
 
 function applySettings(settings) {
+  if (!settings) return;
   $('#format').value = settings.format;
   $('#quality').value = settings.quality;
   $('#quality-out').value = `${Math.round(settings.quality * 100)}%`;
@@ -37,6 +46,7 @@ function applySettings(settings) {
   $('#fps').value = String(settings.fps);
   $('#audio').checked = settings.audio;
   $('#quality-row').hidden = settings.format === 'png';
+  settingsLoaded = true;
 }
 
 function readSettings() {
@@ -54,9 +64,14 @@ function readSettings() {
 }
 
 document.addEventListener('change', async (e) => {
-  if (!controls.includes(e.target.id)) return;
-  const { settings } = await send({ type: 'set-settings', settings: readSettings() });
-  applySettings(settings);
+  if (!settingsLoaded || !controls.includes(e.target.id)) return;
+  const res = await send({ type: 'set-settings', settings: readSettings() })
+    .catch((err) => ({ ok: false, error: err.message }));
+  if (res && res.ok && res.settings) {
+    applySettings(res.settings);
+  } else {
+    setStatus((res && res.error) || 'Could not save settings.', true);
+  }
 });
 
 $('#quality').addEventListener('input', (e) => {
@@ -86,7 +101,7 @@ function renderRecording(recording) {
   btn.querySelector('.label').textContent = recording ? 'Stop recording' : 'Record video';
   clearInterval(recTimer);
   if (!recording) {
-    kbd.textContent = '⌥⇧R';
+    kbd.textContent = shortcuts.record;
     return;
   }
   const tick = () => { kbd.textContent = formatClock((Date.now() - recording.startedAt) / 1000); };
@@ -120,13 +135,22 @@ document.querySelectorAll('.mode').forEach((btn) => {
     setBusy(false);
     if (!res || !res.ok) {
       setStatus((res && res.error) || 'Capture failed.', true);
-      if (mode === 'record') renderRecording((await send({ type: 'get-recording' })).recording);
+      if (mode === 'record') {
+        const state = await send({ type: 'get-recording' }).catch(() => null);
+        if (state && state.ok) renderRecording(state.recording);
+      }
+      return;
+    }
+    if (res.cancelled) {
+      renderRecording(null);
+      setStatus('Cancelled.');
       return;
     }
     if (res.pending || res.recording) {
       window.close();
       return;
     }
+    loadRecent().catch(() => {});
     if (mode === 'record') {
       renderRecording(null);
       setStatus(`Recorded ${formatClock(res.duration)} · ${res.width} × ${res.height} · ${formatBytes(res.size)}`);
@@ -139,13 +163,12 @@ document.querySelectorAll('.mode').forEach((btn) => {
 /* ---------------- recent ---------------- */
 
 async function loadRecent() {
-  // Read IndexedDB straight from the popup: extension pages share the origin,
-  // and chrome.runtime messages are JSON-serialized (Blobs would not survive).
+  // Read IndexedDB metadata straight from the popup (blobs live in a separate store).
   const shots = await listShots();
   const list = $('#recent-list');
   list.textContent = '';
+  $('#recent').hidden = !shots.length;
   if (!shots.length) return;
-  $('#recent').hidden = false;
   for (const shot of shots.slice(0, 5)) {
     const li = document.createElement('li');
     const btn = document.createElement('button');
@@ -159,7 +182,7 @@ async function loadRecent() {
       : `${shot.width}×${shot.height}`;
     btn.append(name, dim);
     btn.addEventListener('click', () => {
-      chrome.tabs.create({ url: chrome.runtime.getURL(`viewer/viewer.html?id=${shot.id}`) });
+      chrome.tabs.create({ url: chrome.runtime.getURL(`viewer/viewer.html?id=${encodeURIComponent(shot.id)}`) });
       window.close();
     });
     li.append(btn);
@@ -167,12 +190,37 @@ async function loadRecent() {
   }
 }
 
+async function loadShortcuts() {
+  const cmds = await chrome.commands.getAll().catch(() => []);
+  for (const cmd of cmds) {
+    const mode = COMMAND_MODES[cmd.name];
+    if (!mode) continue;
+    shortcuts[mode] = cmd.shortcut || '';
+    const el = document.querySelector(`.mode[data-mode="${mode}"] .kbd`);
+    if (el && !(mode === 'record' && $('#record').classList.contains('recording'))) {
+      el.textContent = shortcuts[mode];
+    }
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.recording) return;
+  renderRecording(changes.recording.newValue || null);
+  if (!changes.recording.newValue) loadRecent().catch(() => {});
+});
+
 (async () => {
-  const [{ settings }, { recording }] = await Promise.all([
-    send({ type: 'get-settings' }),
-    send({ type: 'get-recording' })
-  ]);
-  applySettings(settings);
-  renderRecording(recording);
-  loadRecent();
+  try {
+    const [settingsRes, recRes] = await Promise.all([
+      send({ type: 'get-settings' }),
+      send({ type: 'get-recording' }),
+      loadShortcuts()
+    ]);
+    if (settingsRes && settingsRes.ok) applySettings(settingsRes.settings);
+    else setStatus((settingsRes && settingsRes.error) || 'Could not load settings.', true);
+    renderRecording(recRes && recRes.ok ? recRes.recording : null);
+  } catch (err) {
+    setStatus(err && err.message ? err.message : 'Could not initialize popup.', true);
+  }
+  loadRecent().catch(() => {});
 })();

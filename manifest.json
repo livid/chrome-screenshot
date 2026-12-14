@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Screenshot Studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Capture the visible area, the full page, a selected region, or a single element — or record the visible area as 60 fps video — then preview, copy, or download it.",
   "permissions": ["activeTab", "scripting", "storage", "downloads", "tabCapture", "offscreen"],
   "background": {

@@ -45,16 +45,39 @@ function fixDuration(video) {
   }, { once: true });
 }
 
-async function download() {
+function disableActions() {
+  document.querySelectorAll('.actions button').forEach((b) => (b.disabled = true));
+}
+
+async function download(autoClose = false) {
+  if (!shot || !objectUrl) return;
   try {
-    await chrome.downloads.download({ url: objectUrl, filename: shot.filename, saveAs: false });
+    const downloadId = await chrome.downloads.download({
+      url: objectUrl,
+      filename: shot.filename,
+      saveAs: false
+    });
     toast(`Saved ${shot.filename}`);
+    if (autoClose && typeof downloadId === 'number') {
+      const maybeClose = () => {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        if (document.hidden) window.close();
+      };
+      const onChanged = (delta) => {
+        if (delta.id !== downloadId || !delta.state || delta.state.current === 'in_progress') return;
+        maybeClose();
+      };
+      chrome.downloads.onChanged.addListener(onChanged);
+      const [item] = await chrome.downloads.search({ id: downloadId }).catch(() => []);
+      if (item && item.state !== 'in_progress') maybeClose();
+    }
   } catch (err) {
     toast(`Download failed: ${err.message}`);
   }
 }
 
 async function copyImage() {
+  if (!shot) return;
   if (shot.mode === 'video') {
     toast('The clipboard only takes images — use Download for video.');
     return;
@@ -64,10 +87,14 @@ async function copyImage() {
     let blob = shot.blob;
     if (blob.type !== 'image/png') {
       const bitmap = await createImageBitmap(blob);
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0);
-      blob = await canvas.convertToBlob({ type: 'image/png' });
+      try {
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        blob = await canvas.convertToBlob({ type: 'image/png' });
+      } finally {
+        bitmap.close();
+      }
     }
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
     toast('Copied to clipboard');
@@ -78,13 +105,20 @@ async function copyImage() {
 
 async function load() {
   if (!id) {
+    disableActions();
     $('#message').textContent = 'No capture id in the URL.';
     return;
   }
-  shot = await getShot(id);
+  try {
+    shot = await getShot(id);
+  } catch (err) {
+    disableActions();
+    $('#message').textContent = `Could not load capture: ${err.message}`;
+    return;
+  }
   if (!shot) {
+    disableActions();
     $('#message').textContent = 'That capture is no longer available (only the 12 most recent are kept).';
-    document.querySelectorAll('.actions button').forEach((b) => (b.disabled = true));
     return;
   }
 
@@ -107,38 +141,61 @@ async function load() {
   $('#info').textContent = [
     MODE_LABEL[shot.mode] || shot.mode,
     `${shot.width} × ${shot.height} px`,
-    shot.format.toUpperCase(),
+    (shot.format || '').toUpperCase(),
     isVideo && `${shot.fps} fps`,
     isVideo && formatClock(shot.duration),
     formatBytes(shot.size),
     new Date(shot.createdAt).toLocaleString()
   ].filter(Boolean).join(' · ');
 
-  if (params.get('auto') === 'download') download();
+  if (params.get('auto') === 'download') {
+    // Strip auto=download so reloading this tab won't re-trigger the download.
+    history.replaceState(null, '', `?id=${encodeURIComponent(id)}`);
+    download(true);
+  }
 }
 
-$('#download').addEventListener('click', download);
+$('#download').addEventListener('click', () => download(false));
 $('#copy').addEventListener('click', copyImage);
-$('#open').addEventListener('click', () => window.open(objectUrl, '_blank'));
+$('#open').addEventListener('click', () => {
+  if (objectUrl) window.open(objectUrl, '_blank', 'noopener,noreferrer');
+});
 
 $('#zoom').addEventListener('click', () => {
+  if (!shot || shot.mode === 'video') return;
   const img = $('#shot');
   const actual = img.classList.toggle('actual');
   $('#zoom').textContent = actual ? '100%' : 'Fit';
 });
 
 $('#delete').addEventListener('click', async () => {
-  await deleteShot(id);
-  toast('Deleted');
-  setTimeout(() => window.close(), 500);
+  if (!shot) return;
+  const current = shot;
+  shot = null;
+  disableActions();
+  try {
+    await deleteShot(id);
+    toast('Deleted');
+    setTimeout(() => window.close(), 500);
+  } catch (err) {
+    shot = current;
+    document.querySelectorAll('.actions button').forEach((b) => (b.disabled = false));
+    toast(`Delete failed: ${err.message}`);
+  }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (!(e.metaKey || e.ctrlKey)) return;
-  if (e.key === 's') { e.preventDefault(); download(); }
-  if (e.key === 'c' && !window.getSelection().toString()) { e.preventDefault(); copyImage(); }
+  if (!shot || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  const key = e.key.toLowerCase();
+  if (key === 's') { e.preventDefault(); download(false); }
+  if (key === 'c' && !window.getSelection().toString()) { e.preventDefault(); copyImage(); }
 });
 
-window.addEventListener('unload', () => objectUrl && URL.revokeObjectURL(objectUrl));
+window.addEventListener('pagehide', () => {
+  if (objectUrl) {
+    URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+  }
+});
 
 load();
